@@ -1,9 +1,21 @@
+"""
+Authors: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic)
+"""
+
 from datetime import date
 from django import template
 from django.contrib.staticfiles import finders
 from django.conf import settings
 
+from euromammals.functions import GPS_PROJECTS
+
 register = template.Library()
+
+
+@register.filter
+def has_gps(value):
+    """Return True if the project has a GPS database for the movement map"""
+    return str(value).lower() in GPS_PROJECTS
 
 
 @register.filter

@@ -1,5 +1,7 @@
 """euromammals URL Configuration
 
+Authors: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic)
+
 The `urlpatterns` list routes URLs to views. For more information please see:
     https://docs.djangoproject.com/en/4.1/topics/http/urls/
 Examples:
@@ -59,6 +61,7 @@ urlpatterns = [
     path("captcha/", include("captcha.urls")),
     path("termofuse/", wviews.term_of_use),
     path("metadata/<str:project>/", wviews.metadata),
+    path("movement/<str:projct>/", wviews.movement),
     path("api/", include("api.urls")),
 ] + static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
 

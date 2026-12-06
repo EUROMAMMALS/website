@@ -1,3 +1,7 @@
+"""
+Authors: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic)
+"""
+
 import os
 import csv
 import json
@@ -9,7 +13,7 @@ from django.conf import settings
 from django.core.mail import send_mail
 from django.db.models import Min, Q
 from django.contrib.auth.decorators import login_required, user_passes_test
-from django.http import HttpResponse
+from django.http import HttpResponse, Http404
 from core.models import Project, ResearchGroupProject
 from euromammals.functions import is_datacurator
 from events.models import Event
@@ -19,6 +23,7 @@ from publications.models import PublicationExternal
 from pagers.models import Pager
 from euromammals.functions import deployment_distribution_plot
 from euromammals.functions import metadata_per_group
+from euromammals.functions import GPS_PROJECTS
 from .forms import ContactForm
 
 
@@ -275,3 +280,21 @@ def term_of_use(request):
             )
         return response
     return render(request, template_name="term_of_use.html", context={"items": data})
+
+
+@login_required
+def movement(request, projct):
+    """Function to return the animated map of a single animal movements"""
+    user_projs = [p.name for p in request.user.projects.all()]
+    names = {name.lower(): name for name in user_projs}
+    if projct.lower() not in names or projct.lower() not in GPS_PROJECTS:
+        raise Http404(f"Project {projct} not available")
+    return render(
+        request,
+        template_name="movement.html",
+        context={
+            "proj": projct.lower(),
+            "proj_name": names[projct.lower()],
+            "animal": request.GET.get("animal", ""),
+        },
+    )

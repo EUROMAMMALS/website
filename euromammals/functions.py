@@ -3,7 +3,7 @@
 """
 Created on Tue Jul 12 12:35:34 2021
 
-@author: lucadelu
+@author: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic)
 """
 
 import json
@@ -58,8 +58,25 @@ from .sql_queries import SQL_QUERIES_LYNX
 from .sql_queries import QUERY_GPS_DEER
 from .sql_queries import QUERY_METADATA
 from .sql_queries import QUERY_METADATA_ID
+from .sql_queries import ANIMAL_SCHEMA
+from .sql_queries import ANIMAL_SCHEMA_DEFAULT
+from .sql_queries import QUERY_ANIMALS_GPS
+from .sql_queries import QUERY_ANIMAL_INFO
+from .sql_queries import QUERY_ANIMAL_TRACK
+from .sql_queries import QUERY_USER_STUDY_AREAS
 
 TMPDIR = tempfile.gettempdir()
+
+# Projects with a GPS database (<name>_db) usable for the movement map
+GPS_PROJECTS = (
+    "afrimove",
+    "euroboar",
+    "eurodeer",
+    "eureddeer",
+    "euroibex",
+    "eurolynx",
+    "eurowildcat",
+)
 
 
 def _get_psycopg2_connection(dbname):
@@ -995,3 +1012,109 @@ def metadata_to_eml(
     if len(results) == 1:
         return results[0]
     return results
+
+
+def _iso(value):
+    """Return the ISO string of a date/datetime or None"""
+    return value.isoformat() if value is not None else None
+
+
+def user_study_areas(user, dbname):
+    """Return the study areas of a project database visible to a user
+
+    Parameters:
+        user (User): the logged user
+        dbname (str): name of the project database
+
+    Returns:
+        list: ids of the study areas (study_areas_id in the project database,
+              research_groups_id for EUROLYNX) of the research groups of
+              the user; None if the user can see all the study areas
+    """
+    if user.is_superuser or user.is_datacurator:
+        return None
+    with connection.cursor() as cursor:
+        cursor.execute(
+            QUERY_USER_STUDY_AREAS, {"user_id": user.pk, "dbname": dbname}
+        )
+        return [row[0] for row in cursor.fetchall()]
+
+
+def animals_with_gps(dbname, study_areas=None):
+    """Return the list of animals with GPS deployments of a project
+
+    Parameters:
+        dbname (str): name of the database to connect to
+        study_areas (list): ids of the study areas to return, None for all
+
+    Returns:
+        list: a list of dictionaries, one per animal, or None if the
+              connection fails
+    """
+    if study_areas is not None and len(study_areas) == 0:
+        return []
+    schema = ANIMAL_SCHEMA.get(dbname, ANIMAL_SCHEMA_DEFAULT)
+    where = ""
+    if study_areas is not None:
+        where = f"WHERE {schema['group_id']} = ANY(%(study_areas)s)"
+    conn = _get_psycopg2_connection(dbname)
+    if not conn:
+        return None
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                QUERY_ANIMALS_GPS.format(where=where, **schema),
+                {"study_areas": list(study_areas or [])},
+            )
+            columns = [col[0] for col in cursor.description]
+            rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+    for row in rows:
+        row["start_time"] = _iso(row["start_time"])
+        row["end_time"] = _iso(row["end_time"])
+    return rows
+
+
+def animal_track(dbname, animal_id, max_points=20000):
+    """Return the valid GPS locations of a single animal
+
+    Parameters:
+        dbname (str): name of the database to connect to
+        animal_id (int): id of the animal (animals_id column)
+        max_points (int): maximum number of locations returned, the track
+                          is thinned in time when it has more locations
+
+    Returns:
+        dict: animal metadata and the track as parallel arrays of
+              unix time (t), longitude (x) and latitude (y); None if the
+              connection fails, an empty dict if the animal does not exist
+    """
+    conn = _get_psycopg2_connection(dbname)
+    if not conn:
+        return None
+    params = {"animal_id": int(animal_id), "max_points": int(max_points)}
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                QUERY_ANIMAL_INFO.format(
+                    **ANIMAL_SCHEMA.get(dbname, ANIMAL_SCHEMA_DEFAULT)
+                ),
+                params,
+            )
+            info = cursor.fetchone()
+            if info is None:
+                return {}
+            animal = dict(zip([col[0] for col in cursor.description], info))
+            cursor.execute(QUERY_ANIMAL_TRACK, params)
+            rows = cursor.fetchall()
+    finally:
+        conn.close()
+    return {
+        "animal": animal,
+        "n_total": rows[0][3] if rows else 0,
+        "n_returned": len(rows),
+        "t": [row[0] for row in rows],
+        "x": [row[1] for row in rows],
+        "y": [row[2] for row in rows],
+    }

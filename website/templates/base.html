@@ -1,5 +1,7 @@
+{# Authors: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic) #}
 {% load static %}
 {% load i18n %}
+{% load filters %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -88,6 +90,9 @@
                         {% endif %}
                         {% if proj.termsofuse_link %}
                         <li><a class="dropdown-item" href={{proj.termsofuse_link}}>{{proj|upper}} terms of use</a></li>
+                        {% endif %}
+                        {% if proj.name|has_gps %}
+                        <li><a class="dropdown-item" href="/movement/{{proj.name|lower}}/">{{proj|upper}} animal movements</a></li>
                         {% endif %}
                     {% endfor %}
                     <li><a class="dropdown-item" href="/accounts/password_change/">Change password</a></li>

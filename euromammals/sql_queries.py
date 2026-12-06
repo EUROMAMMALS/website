@@ -1,3 +1,7 @@
+"""
+Authors: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic)
+"""
+
 QUERY_GPS_DEER_RESEARCH_GROUP = """
 WITH animals_by_research_group AS (
     SELECT
@@ -523,4 +527,106 @@ WHERE
     AND sp_cov.study_areas_id=s.study_areas_id
     AND temp_cov.study_areas_id=s.study_areas_id
 ORDER BY contact.research_groups_id, s.study_areas_id
+"""
+
+
+# Columns and grouping table of the animals, they differ between databases:
+# EUROLYNX groups animals by research group, AfriMove has its own names and
+# several species
+ANIMAL_SCHEMA_DEFAULT = {
+    "original_id": "a.animals_original_id",
+    "original_name": "a.animals_original_name",
+    "group_join": "main.study_areas s ON s.study_areas_id = a.study_areas_id",
+    "group_id": "s.study_areas_id",
+    "group_name": "COALESCE(NULLIF(s.short_name, ''), s.study_name)",
+}
+ANIMAL_SCHEMA = {
+    "afrimove_db": {
+        **ANIMAL_SCHEMA_DEFAULT,
+        "original_id": "a.animal_original_code",
+        "original_name": "a.animal_name",
+        "group_name": "s.study_name || ' - ' || a.species_name",
+    },
+    "eurolynx_db": {
+        **ANIMAL_SCHEMA_DEFAULT,
+        "group_join": "main.research_groups s ON s.research_groups_id = a.research_groups_id",
+        "group_id": "s.research_groups_id",
+        "group_name": "COALESCE(NULLIF(s.short_name, ''), s.research_group_name)",
+    },
+}
+
+# Animals with at least one GPS deployment, used to populate the animal
+# selector of the movement map
+QUERY_ANIMALS_GPS = """
+SELECT
+    a.animals_id,
+    {original_id} AS animals_original_id,
+    {original_name} AS animals_original_name,
+    a.sex,
+    {group_id} AS group_id,
+    {group_name} AS study_name,
+    MIN(gsa.start_time) AS start_time,
+    MAX(gsa.end_time) AS end_time
+FROM main.animals a
+JOIN {group_join}
+JOIN main.gps_sensors_animals gsa
+    ON gsa.animals_id = a.animals_id
+{where}
+GROUP BY a.animals_id, {group_id}, {group_name}
+ORDER BY study_name, animals_original_id, a.animals_id;
+"""
+
+# Metadata of a single animal
+QUERY_ANIMAL_INFO = """
+SELECT
+    a.animals_id,
+    {original_id} AS animals_original_id,
+    {original_name} AS animals_original_name,
+    a.sex,
+    a.year_birth,
+    {group_id} AS group_id,
+    {group_name} AS study_name
+FROM main.animals a
+JOIN {group_join}
+WHERE a.animals_id = %(animal_id)s;
+"""
+
+# Valid GPS locations of a single animal, ordered by time.
+# When the animal has more than %(max_points)s valid locations the track is
+# thinned keeping one location every N, so the first location is always kept
+QUERY_ANIMAL_TRACK = """
+WITH fixes AS (
+    SELECT
+        acquisition_time,
+        geom,
+        ROW_NUMBER() OVER (ORDER BY acquisition_time) - 1 AS rn,
+        COUNT(*) OVER () AS n_total
+    FROM main.gps_data_animals
+    WHERE animals_id = %(animal_id)s
+        AND gps_validity_code = 1
+        AND geom IS NOT NULL
+        AND acquisition_time IS NOT NULL
+)
+SELECT
+    EXTRACT(EPOCH FROM acquisition_time)::bigint AS t,
+    ROUND(ST_X(geom)::numeric, 6)::float AS x,
+    ROUND(ST_Y(geom)::numeric, 6)::float AS y,
+    n_total
+FROM fixes
+WHERE rn %% GREATEST(1, CEIL(n_total::float / %(max_points)s)::int) = 0
+ORDER BY acquisition_time;
+"""
+
+# Study areas (ids in the project database) of the research groups of a user.
+# For EUROLYNX source_study_areas_id contains the research group id
+QUERY_USER_STUDY_AREAS = """
+SELECT DISTINCT sa.source_study_areas_id
+FROM study_area sa
+JOIN study_area_research_groups sr
+    ON sr.studyarea_id = sa.studyarea_id
+JOIN core_user_research_group ur
+    ON ur.researchgroup_id = sr.researchgroup_id
+WHERE ur.user_id = %(user_id)s
+    AND sa.source_database = %(dbname)s
+    AND sa.source_study_areas_id IS NOT NULL;
 """

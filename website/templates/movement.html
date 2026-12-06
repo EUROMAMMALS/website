@@ -1,0 +1,753 @@
+{% extends 'base.html' %}
+{# Authors: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic) #}
+{% load i18n %}
+{% load static %}
+
+{% block title %}{{ proj_name|upper }} animal movements{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v10.9.0/ol.css">
+<style>
+    .movement-header-spacer { height: 80px; }
+    .movement-map-wrap { position: relative; }
+    #movement-map {
+        width: 100%;
+        height: 68vh;
+        min-height: 420px;
+        border-radius: .5rem;
+        overflow: hidden;
+        background: #1d2327;
+    }
+    .movement-clock {
+        position: absolute;
+        top: .75rem;
+        left: 3.25rem;
+        z-index: 2;
+        padding: .5rem .9rem;
+        border-radius: .5rem;
+        background: rgba(20, 24, 28, .72);
+        color: #fff;
+        pointer-events: none;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.15;
+    }
+    .movement-clock .clock-date { font-size: 1.6rem; font-weight: 600; }
+    .movement-clock .clock-time { font-size: .95rem; opacity: .85; }
+    .movement-clock .clock-gap {
+        display: none;
+        font-size: .75rem;
+        margin-top: .2rem;
+        color: #ffd166;
+    }
+    .movement-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(20, 24, 28, .55);
+        color: #fff;
+        font-size: 1.1rem;
+        text-align: center;
+        padding: 1rem;
+        border-radius: .5rem;
+    }
+    .movement-overlay[hidden] { display: none; }
+    .movement-player {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .75rem;
+        margin-top: .75rem;
+    }
+    .movement-player input[type=range] { flex: 1 1 240px; min-width: 160px; }
+    .movement-player .btn-play { width: 3rem; }
+    .movement-panel .card { margin-bottom: 1rem; }
+    .movement-panel dl { margin-bottom: 0; }
+    .movement-panel dt { font-weight: 500; color: #6c757d; font-size: .85rem; }
+    .movement-panel dd { margin-bottom: .45rem; font-variant-numeric: tabular-nums; }
+    .movement-legend-bar {
+        position: relative;
+        height: 12px;
+        border-radius: 6px;
+        margin: .4rem 0 .2rem;
+    }
+    .movement-legend-caret {
+        position: absolute;
+        top: -4px;
+        width: 4px;
+        height: 20px;
+        margin-left: -2px;
+        border-radius: 2px;
+        background: #212529;
+        box-shadow: 0 0 0 1.5px #fff;
+    }
+    .movement-legend-labels {
+        display: flex;
+        justify-content: space-between;
+        font-size: .8rem;
+        color: #6c757d;
+    }
+    .movement-months {
+        display: grid;
+        grid-template-columns: repeat(6, 1fr);
+        gap: 4px;
+        margin-top: .4rem;
+    }
+    .movement-months span {
+        font-size: .72rem;
+        text-align: center;
+        padding: 2px 0;
+        border-radius: 3px;
+        color: #111;
+        opacity: .55;
+    }
+    .movement-months span.current { opacity: 1; font-weight: 700; box-shadow: 0 0 0 2px #212529; }
+    .animal-picker #animal-button { width: 22rem; max-width: 100%; }
+    .animal-menu { width: 24rem; max-width: 92vw; }
+    .animal-list { max-height: 60vh; overflow-y: auto; }
+    .animal-group-toggle {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        width: 100%;
+        padding: .45rem .75rem;
+        border: 0;
+        border-bottom: 1px solid #e9ecef;
+        background: #f8f9fa;
+        font-weight: 600;
+        text-align: left;
+    }
+    .animal-group-toggle:hover { background: #e9ecef; }
+    .animal-group-toggle .fa-chevron-right { transition: transform .15s; font-size: .75rem; color: #6c757d; }
+    .animal-group-toggle[aria-expanded="true"] .fa-chevron-right { transform: rotate(90deg); }
+    .animal-group-toggle .badge { margin-left: auto; }
+    .animal-item {
+        display: block;
+        width: 100%;
+        padding: .3rem .75rem .3rem 2rem;
+        border: 0;
+        background: none;
+        text-align: left;
+        font-size: .9rem;
+    }
+    .animal-item:hover { background: #e9ecef; }
+    .animal-item.active { background: var(--bs-primary); color: #fff; }
+    .animal-empty { padding: .75rem; color: #6c757d; font-size: .9rem; }
+</style>
+{% endblock %}
+
+{% block header %}<div class="movement-header-spacer"></div>{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-end justify-content-between gap-3 mb-3">
+    <div>
+        <h2 class="mb-0">{{ proj_name|upper }} &middot; {% trans "animal movements" %}</h2>
+        <p class="text-muted mb-0">{% trans "Replay the whole GPS dataset of a single animal" %}</p>
+    </div>
+    <div class="dropdown animal-picker">
+        <button type="button" class="form-select text-start text-truncate" id="animal-button"
+                data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" disabled>
+            {% trans "Loading animals…" %}
+        </button>
+        <div class="dropdown-menu dropdown-menu-end p-0 animal-menu">
+            <div class="p-2 border-bottom">
+                <input type="search" id="animal-filter" class="form-control form-control-sm"
+                       placeholder="{% trans 'Filter animals or study areas' %}"
+                       aria-label="{% trans 'Filter animals or study areas' %}" autocomplete="off">
+            </div>
+            <div class="animal-list" id="animal-list"></div>
+        </div>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-lg-9">
+        <div class="movement-map-wrap">
+            <div id="movement-map"></div>
+            <div class="movement-clock" id="clock" hidden>
+                <div class="clock-date" id="clock-date"></div>
+                <div class="clock-time" id="clock-time"></div>
+                <div class="clock-gap" id="clock-gap">{% trans "No data in this period" %}</div>
+            </div>
+            <div class="movement-overlay" id="overlay">{% trans "Choose an animal to start" %}</div>
+        </div>
+        <div class="movement-player">
+            <button type="button" class="btn btn-primary btn-play" id="btn-play" disabled
+                    aria-label="{% trans 'Play' %}"><i class="fa-solid fa-play"></i></button>
+            <input type="range" class="form-range" id="time-slider" min="0" max="10000" value="0" step="1"
+                   disabled aria-label="{% trans 'Time' %}">
+            <div class="btn-group btn-group-sm" role="group" aria-label="{% trans 'Speed' %}" id="speed-group">
+                <button type="button" class="btn btn-outline-secondary" data-speed="0.5">½×</button>
+                <button type="button" class="btn btn-outline-secondary active" data-speed="1">1×</button>
+                <button type="button" class="btn btn-outline-secondary" data-speed="2">2×</button>
+                <button type="button" class="btn btn-outline-secondary" data-speed="4">4×</button>
+                <button type="button" class="btn btn-outline-secondary" data-speed="8">8×</button>
+            </div>
+        </div>
+        <p class="text-muted small mt-2 mb-0">
+            {% trans "At 1× the whole dataset plays in one minute. Only valid locations are shown; times are in UTC. Press the space bar to play or pause." %}
+        </p>
+    </div>
+
+    <div class="col-lg-3 movement-panel mt-3 mt-lg-0">
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title" id="animal-title">&mdash;</h5>
+                <dl>
+                    <dt>{% trans "Study area" %}</dt><dd id="st-area">&mdash;</dd>
+                    <dt>{% trans "Sex / year of birth" %}</dt><dd id="st-sex">&mdash;</dd>
+                    <dt>{% trans "Monitoring period" %}</dt><dd id="st-period">&mdash;</dd>
+                    <dt>{% trans "Valid locations" %}</dt><dd id="st-fixes">&mdash;</dd>
+                    <dt>{% trans "Distance travelled" %}</dt><dd id="st-dist">&mdash;</dd>
+                    <dt>{% trans "Distance from first location" %}</dt><dd id="st-disp">&mdash;</dd>
+                </dl>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-body">
+                <h6 class="card-title">{% trans "Colour by" %}</h6>
+                <div class="btn-group btn-group-sm w-100" role="group" id="color-group">
+                    <button type="button" class="btn btn-outline-secondary active" data-mode="time">{% trans "Time" %}</button>
+                    <button type="button" class="btn btn-outline-secondary" data-mode="month">{% trans "Month" %}</button>
+                </div>
+                <div id="legend-time">
+                    <div class="movement-legend-bar" id="legend-bar">
+                        <div class="movement-legend-caret" id="legend-caret"></div>
+                    </div>
+                    <div class="movement-legend-labels"><span id="legend-start">&nbsp;</span><span id="legend-end">&nbsp;</span></div>
+                </div>
+                <div id="legend-month" class="movement-months" hidden></div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-body">
+                <h6 class="card-title">{% trans "Map" %}</h6>
+                <div class="btn-group btn-group-sm w-100 mb-2" role="group" id="basemap-group">
+                    <button type="button" class="btn btn-outline-secondary active" data-basemap="satellite">{% trans "Satellite" %}</button>
+                    <button type="button" class="btn btn-outline-secondary" data-basemap="osm">{% trans "Streets" %}</button>
+                </div>
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="opt-full" checked>
+                    <label class="form-check-label" for="opt-full">{% trans "Show the whole track" %}</label>
+                </div>
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="opt-follow">
+                    <label class="form-check-label" for="opt-follow">{% trans "Follow the animal" %}</label>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-secondary mt-2 w-100" id="btn-fit">
+                    <i class="fa-solid fa-expand"></i> {% trans "Zoom to the whole track" %}
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_script %}
+<script src="https://cdn.jsdelivr.net/npm/ol@v10.9.0/dist/ol.js"></script>
+<script>
+(function () {
+    "use strict";
+
+    const PROJECT = "{{ proj|escapejs }}";
+    const INITIAL_ANIMAL = "{{ animal|escapejs }}";
+    const PLAY_SECONDS = 60;     // duration of the whole dataset at 1x
+    const TIME_CHUNKS = 120;     // number of colour steps in "time" mode
+    const TAIL_FRACTION = 0.015; // length of the bright tail, fraction of the span
+    const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    // seasonal palette: winter blues, spring greens, summer yellows, autumn reds
+    const MONTH_COLORS = ["#3b6fd8", "#4aa3e0", "#3fbfa0", "#4cc35a", "#a5cf3a", "#f2d03b",
+                          "#f5a623", "#f07c22", "#e0542a", "#c43c4e", "#9150c0", "#5d5bd4"];
+
+    // ---------- helpers ----------
+    // Turbo colormap (polynomial approximation, Google AI, Apache 2.0)
+    function turbo(x) {
+        x = Math.min(1, Math.max(0, x));
+        const r = 0.13572138 + x * (4.61539260 + x * (-42.66032258 + x * (132.13108234 + x * (-152.94239396 + x * 59.28637943))));
+        const g = 0.09140261 + x * (2.19418839 + x * (4.84296658 + x * (-14.18503333 + x * (4.27729857 + x * 2.82956604))));
+        const b = 0.10667330 + x * (12.64194608 + x * (-60.58204836 + x * (110.36276771 + x * (-89.90310912 + x * 27.34824973))));
+        const c = v => Math.round(255 * Math.min(1, Math.max(0, v)));
+        return `rgb(${c(r)},${c(g)},${c(b)})`;
+    }
+    // keep the darkest blue out of the ramp, it disappears on satellite imagery
+    const timeColor = f => turbo(0.08 + 0.9 * f);
+
+    function haversine(lon1, lat1, lon2, lat2) {
+        const R = 6371.0088, rad = Math.PI / 180;
+        const dLat = (lat2 - lat1) * rad, dLon = (lon2 - lon1) * rad;
+        const a = Math.sin(dLat / 2) ** 2 +
+                  Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
+        return 2 * R * Math.asin(Math.sqrt(a));
+    }
+    const pad = v => String(v).padStart(2, "0");
+    function fmtDate(sec) {
+        const d = new Date(sec * 1000);
+        return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+    }
+    function fmtTime(sec) {
+        const d = new Date(sec * 1000);
+        return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+    }
+    function fmtKm(km) {
+        if (km < 1) return `${Math.round(km * 1000)} m`;
+        return `${km.toLocaleString(undefined, {maximumFractionDigits: km < 100 ? 1 : 0})} km`;
+    }
+    const monthOf = sec => new Date(sec * 1000).getUTCMonth();
+    // index of the last location with time <= sec (-1 if before the first)
+    function indexAt(sec) {
+        let lo = 0, hi = T.length - 1, res = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (T[mid] <= sec) { res = mid; lo = mid + 1; } else { hi = mid - 1; }
+        }
+        return res;
+    }
+
+    // ---------- state ----------
+    let T = [], LON = [], LAT = [], XY = [], CUM = [];
+    let t0 = 0, t1 = 0, span = 1, maxGap = 0;
+    let current = 0, playing = false, speed = 1, lastFrame = null;
+    let colorMode = "time", chunks = [];
+    let animalsList = [], loadController = null;
+
+    // ---------- DOM ----------
+    const $ = id => document.getElementById(id);
+    const overlay = $("overlay"), clock = $("clock");
+    const slider = $("time-slider"), btnPlay = $("btn-play");
+    const pickerButton = $("animal-button"), animalListBox = $("animal-list");
+    const filterInput = $("animal-filter");
+    let selectedAnimal = "";
+    const expandedGroups = new Set(); // study areas are collapsed by default
+
+    // ---------- map ----------
+    const satellite = new ol.layer.Tile({
+        source: new ol.source.XYZ({
+            url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            maxZoom: 19,
+            attributions: "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+        }),
+    });
+    const osm = new ol.layer.Tile({source: new ol.source.OSM(), visible: false});
+
+    const fullFeature = new ol.Feature();
+    const fullLayer = new ol.layer.Vector({
+        source: new ol.source.Vector({features: [fullFeature]}),
+        style: [
+            new ol.style.Style({stroke: new ol.style.Stroke({color: "rgba(255,255,255,0.35)", width: 3})}),
+            new ol.style.Style({stroke: new ol.style.Stroke({color: "rgba(30,30,30,0.35)", width: 1})}),
+        ],
+    });
+    const chunkSource = new ol.source.Vector();
+    const chunkLayer = new ol.layer.Vector({
+        source: chunkSource,
+        updateWhileAnimating: true,
+        updateWhileInteracting: true,
+    });
+    const tailFeature = new ol.Feature();
+    const headFeature = new ol.Feature();
+    const startFeature = new ol.Feature();
+    startFeature.setStyle(new ol.style.Style({
+        image: new ol.style.Circle({
+            radius: 5,
+            fill: new ol.style.Fill({color: "#fff"}),
+            stroke: new ol.style.Stroke({color: "#212529", width: 2}),
+        }),
+    }));
+    const liveLayer = new ol.layer.Vector({
+        source: new ol.source.Vector({features: [startFeature, tailFeature, headFeature]}),
+        updateWhileAnimating: true,
+        updateWhileInteracting: true,
+    });
+
+    const map = new ol.Map({
+        target: "movement-map",
+        layers: [satellite, osm, fullLayer, chunkLayer, liveLayer],
+        view: new ol.View({center: ol.proj.fromLonLat([11, 48]), zoom: 4}),
+    });
+
+    // ---------- colours / chunks ----------
+    function keyOf(k) {
+        if (colorMode === "month") return monthOf(T[k]);
+        return Math.min(TIME_CHUNKS - 1, Math.floor((T[k] - t0) / span * TIME_CHUNKS));
+    }
+    function colorOfKey(key) {
+        return colorMode === "month" ? MONTH_COLORS[key] : timeColor((key + 0.5) / TIME_CHUNKS);
+    }
+    function colorAt(sec) {
+        return colorMode === "month" ? MONTH_COLORS[monthOf(sec)] : timeColor((sec - t0) / span);
+    }
+
+    // split the track in runs of consecutive segments with the same colour
+    function buildChunks() {
+        chunkSource.clear();
+        chunks = [];
+        if (T.length < 2) return;
+        let s = 0, sKey = keyOf(0);
+        const push = (start, end, key) => {
+            const feature = new ol.Feature();
+            feature.setStyle(new ol.style.Style({
+                stroke: new ol.style.Stroke({
+                    color: colorOfKey(key), width: 2.5, lineCap: "round", lineJoin: "round",
+                }),
+            }));
+            chunks.push({start, end, feature, state: -1});
+        };
+        for (let k = 1; k < T.length; k++) {
+            const key = keyOf(k);
+            if (key !== sKey) {
+                push(s, k, sKey);
+                s = k;
+                sKey = key;
+            }
+        }
+        if (s < T.length - 1) push(s, T.length - 1, sKey);
+        chunkSource.addFeatures(chunks.map(c => c.feature));
+        updateLegend();
+    }
+
+    function updateLegend() {
+        $("legend-time").hidden = colorMode !== "time";
+        $("legend-month").hidden = colorMode !== "month";
+        if (colorMode === "time") {
+            const stops = [];
+            for (let i = 0; i <= 10; i++) stops.push(`${timeColor(i / 10)} ${i * 10}%`);
+            $("legend-bar").style.background = `linear-gradient(to right, ${stops.join(",")})`;
+            $("legend-start").textContent = T.length ? fmtDate(t0) : " ";
+            $("legend-end").textContent = T.length ? fmtDate(t1) : " ";
+        }
+    }
+
+    function buildMonthLegend() {
+        const box = $("legend-month");
+        MONTHS.forEach((m, i) => {
+            const span = document.createElement("span");
+            span.textContent = m;
+            span.style.background = MONTH_COLORS[i];
+            box.appendChild(span);
+        });
+    }
+
+    // ---------- rendering of the current time ----------
+    function render() {
+        if (!T.length) return;
+        const i = Math.max(0, indexAt(current));
+        // head position, interpolated when the next location is close in time
+        let head = XY[i], lon = LON[i], lat = LAT[i], inGap = false;
+        if (i < T.length - 1 && current > T[i]) {
+            const dt = T[i + 1] - T[i];
+            if (dt <= maxGap) {
+                const f = (current - T[i]) / dt;
+                head = [XY[i][0] + f * (XY[i + 1][0] - XY[i][0]), XY[i][1] + f * (XY[i + 1][1] - XY[i][1])];
+                lon = LON[i] + f * (LON[i + 1] - LON[i]);
+                lat = LAT[i] + f * (LAT[i + 1] - LAT[i]);
+            } else {
+                inGap = true;
+            }
+        }
+
+        // visited part of the coloured track
+        for (const c of chunks) {
+            if (c.end <= i) {
+                if (c.state !== 2) { c.feature.setGeometry(new ol.geom.LineString(XY.slice(c.start, c.end + 1))); c.state = 2; }
+            } else if (c.start <= i) {
+                c.feature.setGeometry(new ol.geom.LineString(XY.slice(c.start, i + 1).concat([head])));
+                c.state = 1;
+            } else if (c.state !== 0) {
+                c.feature.setGeometry(undefined);
+                c.state = 0;
+            }
+        }
+
+        // bright tail of the most recent movements and the animal position
+        const color = colorAt(current);
+        const j = Math.max(0, indexAt(current - span * TAIL_FRACTION));
+        tailFeature.setGeometry(new ol.geom.LineString(XY.slice(j, i + 1).concat([head])));
+        tailFeature.setStyle([
+            new ol.style.Style({stroke: new ol.style.Stroke({color: "rgba(255,255,255,0.9)", width: 7, lineCap: "round", lineJoin: "round"})}),
+            new ol.style.Style({stroke: new ol.style.Stroke({color, width: 4, lineCap: "round", lineJoin: "round"})}),
+        ]);
+        headFeature.setGeometry(new ol.geom.Point(head));
+        headFeature.setStyle([
+            new ol.style.Style({image: new ol.style.Circle({radius: 13, fill: new ol.style.Fill({color: "rgba(255,255,255,0.35)"})})}),
+            new ol.style.Style({image: new ol.style.Circle({
+                radius: 7,
+                fill: new ol.style.Fill({color}),
+                stroke: new ol.style.Stroke({color: "#fff", width: 2.5}),
+            })}),
+        ]);
+        if ($("opt-follow").checked) map.getView().setCenter(head);
+
+        // clock, slider, legend and live statistics
+        $("clock-date").textContent = fmtDate(current);
+        $("clock-time").textContent = fmtTime(current);
+        $("clock-gap").style.display = inGap ? "block" : "none";
+        slider.value = Math.round((current - t0) / span * 10000);
+        if (colorMode === "time") {
+            $("legend-caret").style.left = `${(current - t0) / span * 100}%`;
+        } else {
+            const month = monthOf(current);
+            $("legend-month").querySelectorAll("span").forEach((s, k) => s.classList.toggle("current", k === month));
+        }
+        let travelled = CUM[i];
+        if (!inGap && i < T.length - 1) travelled += haversine(LON[i], LAT[i], lon, lat);
+        $("st-dist").textContent = `${fmtKm(travelled)} / ${fmtKm(CUM[CUM.length - 1])}`;
+        $("st-disp").textContent = fmtKm(haversine(LON[0], LAT[0], lon, lat));
+    }
+
+    // ---------- playback ----------
+    function setPlaying(value) {
+        playing = value;
+        btnPlay.innerHTML = playing ? '<i class="fa-solid fa-pause"></i>' : '<i class="fa-solid fa-play"></i>';
+        btnPlay.setAttribute("aria-label", playing ? "Pause" : "Play");
+        lastFrame = null;
+        if (playing) requestAnimationFrame(frame);
+    }
+    function frame(ts) {
+        if (!playing) return;
+        if (lastFrame !== null) {
+            current += (ts - lastFrame) / 1000 * span / PLAY_SECONDS * speed;
+            if (current >= t1) { current = t1; render(); setPlaying(false); return; }
+            render();
+        }
+        lastFrame = ts;
+        requestAnimationFrame(frame);
+    }
+
+    btnPlay.addEventListener("click", () => {
+        if (!T.length) return;
+        if (!playing && current >= t1) current = t0;
+        setPlaying(!playing);
+    });
+    slider.addEventListener("input", () => {
+        if (!T.length) return;
+        current = t0 + slider.value / 10000 * span;
+        render();
+    });
+    $("speed-group").addEventListener("click", ev => {
+        const btn = ev.target.closest("button[data-speed]");
+        if (!btn) return;
+        speed = parseFloat(btn.dataset.speed);
+        $("speed-group").querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+    });
+    $("color-group").addEventListener("click", ev => {
+        const btn = ev.target.closest("button[data-mode]");
+        if (!btn || btn.dataset.mode === colorMode) return;
+        colorMode = btn.dataset.mode;
+        $("color-group").querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+        buildChunks();
+        render();
+    });
+    $("basemap-group").addEventListener("click", ev => {
+        const btn = ev.target.closest("button[data-basemap]");
+        if (!btn) return;
+        satellite.setVisible(btn.dataset.basemap === "satellite");
+        osm.setVisible(btn.dataset.basemap === "osm");
+        $("basemap-group").querySelectorAll("button").forEach(b => b.classList.toggle("active", b === btn));
+    });
+    $("opt-full").addEventListener("change", ev => fullLayer.setVisible(ev.target.checked));
+    $("opt-follow").addEventListener("change", render);
+    $("btn-fit").addEventListener("click", fitTrack);
+    document.addEventListener("keydown", ev => {
+        if (ev.code !== "Space" || !T.length) return;
+        if (ev.target.closest("input, select, textarea, button")) return;
+        ev.preventDefault();
+        btnPlay.click();
+    });
+
+    function fitTrack() {
+        const geom = fullFeature.getGeometry();
+        if (geom) map.getView().fit(geom.getExtent(), {padding: [60, 40, 40, 40], maxZoom: 16, duration: 400});
+    }
+
+    // ---------- data loading ----------
+    function showOverlay(text) {
+        overlay.textContent = text;
+        overlay.hidden = !text;
+    }
+
+    function animalLabel(a) {
+        let label = a.animals_original_id || `#${a.animals_id}`;
+        if (a.animals_original_name && a.animals_original_name !== a.animals_original_id) {
+            label += ` (${a.animals_original_name})`;
+        }
+        if (a.sex) label += ` · ${a.sex.toUpperCase()}`;
+        if (a.start_time) {
+            const y0 = a.start_time.slice(0, 4), y1 = (a.end_time || a.start_time).slice(0, 4);
+            label += ` · ${y0 === y1 ? y0 : `${y0}–${y1}`}`;
+        }
+        return label;
+    }
+
+    // dropdown of the animals grouped by study area, each area can be
+    // expanded or collapsed; while filtering the matching areas are expanded
+    function fillAnimalList() {
+        const filter = filterInput.value.trim().toLowerCase();
+        const groups = new Map();
+        for (const a of animalsList) {
+            const label = animalLabel(a);
+            if (filter && !`${label} ${a.study_name}`.toLowerCase().includes(filter)) continue;
+            if (!groups.has(a.study_name)) groups.set(a.study_name, []);
+            groups.get(a.study_name).push({id: String(a.animals_id), label});
+        }
+        animalListBox.innerHTML = "";
+        if (!groups.size) {
+            const empty = document.createElement("div");
+            empty.className = "animal-empty";
+            empty.textContent = "{% trans 'No animal matches the filter' %}";
+            animalListBox.appendChild(empty);
+            return;
+        }
+        const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
+        for (const [name, items] of groups) {
+            items.sort((p, q) => collator.compare(p.label, q.label));
+            const open = Boolean(filter) || expandedGroups.has(name);
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.className = "animal-group-toggle";
+            toggle.setAttribute("aria-expanded", String(open));
+            const icon = document.createElement("i");
+            icon.className = "fa-solid fa-chevron-right";
+            const title = document.createElement("span");
+            title.textContent = name;
+            const badge = document.createElement("span");
+            badge.className = "badge rounded-pill text-bg-secondary";
+            badge.textContent = items.length;
+            toggle.append(icon, title, badge);
+
+            const body = document.createElement("div");
+            body.hidden = !open;
+            for (const item of items) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "animal-item" + (item.id === selectedAnimal ? " active" : "");
+                btn.dataset.id = item.id;
+                btn.textContent = item.label;
+                body.appendChild(btn);
+            }
+            toggle.addEventListener("click", () => {
+                body.hidden = !body.hidden;
+                toggle.setAttribute("aria-expanded", String(!body.hidden));
+                if (!filter) {
+                    if (body.hidden) expandedGroups.delete(name); else expandedGroups.add(name);
+                }
+            });
+            animalListBox.append(toggle, body);
+        }
+    }
+
+    function selectAnimal(id) {
+        selectedAnimal = String(id);
+        const animal = animalsList.find(a => String(a.animals_id) === selectedAnimal);
+        pickerButton.textContent = animal ? `${animal.study_name} · ${animalLabel(animal)}`
+                                          : "{% trans 'Choose an animal' %}";
+        animalListBox.querySelectorAll(".animal-item").forEach(
+            b => b.classList.toggle("active", b.dataset.id === selectedAnimal));
+        if (animal) loadTrack(selectedAnimal);
+    }
+
+    async function loadAnimals() {
+        try {
+            const resp = await fetch(`/api/animals/${PROJECT}/`, {credentials: "same-origin"});
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || resp.statusText);
+            animalsList = data.animals;
+            fillAnimalList();
+            if (!animalsList.length) {
+                pickerButton.textContent = "{% trans 'No animals available' %}";
+                showOverlay("{% trans 'No GPS data of the study areas of your research group are available in this project' %}");
+                return;
+            }
+            pickerButton.disabled = false;
+            pickerButton.textContent = "{% trans 'Choose an animal' %}";
+            if (INITIAL_ANIMAL && animalsList.some(a => String(a.animals_id) === INITIAL_ANIMAL)) {
+                selectAnimal(INITIAL_ANIMAL);
+            }
+        } catch (err) {
+            pickerButton.textContent = "{% trans 'Animals not available' %}";
+            showOverlay(`{% trans "Error loading the animals" %}: ${err.message}`);
+        }
+    }
+
+    async function loadTrack(animalId) {
+        setPlaying(false);
+        if (loadController) loadController.abort();
+        loadController = new AbortController();
+        showOverlay("{% trans 'Loading the track… large datasets can take a while' %}");
+        try {
+            const resp = await fetch(`/api/track/${PROJECT}/${encodeURIComponent(animalId)}/`,
+                                     {credentials: "same-origin", signal: loadController.signal});
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || resp.statusText);
+            setTrack(data);
+        } catch (err) {
+            if (err.name === "AbortError") return;
+            showOverlay(`{% trans "Error loading the track" %}: ${err.message}`);
+        }
+    }
+
+    function setTrack(data) {
+        T = data.t; LON = data.x; LAT = data.y;
+        const a = data.animal;
+        $("animal-title").textContent = animalLabel({...a, sex: null, start_time: null});
+        $("st-area").textContent = a.study_name || "—";
+        $("st-sex").textContent = `${a.sex === "f" ? "Female" : a.sex === "m" ? "Male" : "Unknown"} / ${a.year_birth || "—"}`;
+        if (!T.length) {
+            XY = []; CUM = [];
+            fullFeature.setGeometry(undefined); startFeature.setGeometry(undefined);
+            tailFeature.setGeometry(undefined); headFeature.setGeometry(undefined);
+            buildChunks();
+            ["st-period", "st-fixes", "st-dist", "st-disp"].forEach(id => $(id).textContent = "—");
+            clock.hidden = true;
+            slider.disabled = btnPlay.disabled = true;
+            showOverlay("{% trans 'This animal has no valid GPS locations' %}");
+            return;
+        }
+        XY = T.map((_, k) => ol.proj.fromLonLat([LON[k], LAT[k]]));
+        CUM = new Array(T.length);
+        CUM[0] = 0;
+        for (let k = 1; k < T.length; k++) CUM[k] = CUM[k - 1] + haversine(LON[k - 1], LAT[k - 1], LON[k], LAT[k]);
+        t0 = T[0];
+        t1 = T[T.length - 1];
+        span = Math.max(1, t1 - t0);
+        const gaps = T.slice(1).map((v, k) => v - T[k]).sort((p, q) => p - q);
+        // longer intervals are shown as data gaps instead of being interpolated
+        maxGap = gaps.length ? Math.max(6 * gaps[gaps.length >> 1], 6 * 3600) : 0;
+
+        const days = Math.round(span / 86400);
+        $("st-period").textContent = `${fmtDate(t0)} – ${fmtDate(t1)} (${days.toLocaleString()} {% trans "days" %})`;
+        $("st-fixes").textContent = data.n_returned < data.n_total
+            ? `${data.n_total.toLocaleString()} ({% trans "showing" %} ${data.n_returned.toLocaleString()})`
+            : data.n_total.toLocaleString();
+
+        fullFeature.setGeometry(T.length > 1 ? new ol.geom.LineString(XY) : undefined);
+        startFeature.setGeometry(new ol.geom.Point(XY[0]));
+        buildChunks();
+        current = t0;
+        clock.hidden = false;
+        slider.disabled = btnPlay.disabled = false;
+        showOverlay("");
+        fitTrack();
+        render();
+        if (T.length > 1) setPlaying(true);
+    }
+
+    animalListBox.addEventListener("click", ev => {
+        const btn = ev.target.closest(".animal-item");
+        if (!btn) return;
+        bootstrap.Dropdown.getOrCreateInstance(pickerButton).hide();
+        const url = new URL(window.location);
+        url.searchParams.set("animal", btn.dataset.id);
+        history.replaceState(null, "", url);
+        selectAnimal(btn.dataset.id);
+    });
+    filterInput.addEventListener("input", fillAnimalList);
+    pickerButton.addEventListener("shown.bs.dropdown", () => filterInput.focus());
+
+    buildMonthLegend();
+    loadAnimals();
+})();
+</script>
+{% endblock %}

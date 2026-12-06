@@ -1,5 +1,13 @@
-from django.http import HttpResponse
+"""
+Authors: Luca Delucchi (Fondazione Edmund Mach), Claude (Anthropic)
+"""
+
+from django.core.cache import cache
+from django.http import HttpResponse, JsonResponse
+from euromammals.functions import animal_track
+from euromammals.functions import animals_with_gps
 from euromammals.functions import metadata_per_group
+from euromammals.functions import user_study_areas
 from euromammals.functions import metadata_to_eml
 
 
@@ -75,3 +83,57 @@ def metadata(request, projct, area_id=None):
     else:
         conttype = "application/json"
     return HttpResponse(content=data, content_type=conttype)
+
+
+def _user_projects(request):
+    """Return the lowercase names of the projects of the logged user"""
+    try:
+        return [i.lower() for i in request.user.projects.values_list("name", flat=True)]
+    except Exception:
+        return []
+
+
+def animals(request, projct):
+    """Return the animals with GPS data of a project"""
+    projct = projct.lower()
+    if projct not in _user_projects(request):
+        return JsonResponse(
+            {"error": f"Project {projct} not available for user {request.user}"},
+            status=403,
+        )
+    dbname = f"{projct}_db"
+    data = animals_with_gps(dbname, user_study_areas(request.user, dbname))
+    if data is None:
+        return JsonResponse(
+            {"error": f"GPS data not available for project {projct}"}, status=404
+        )
+    return JsonResponse({"animals": data})
+
+
+def track(request, projct, animal_id):
+    """Return the GPS track of a single animal"""
+    projct = projct.lower()
+    if projct not in _user_projects(request):
+        return JsonResponse(
+            {"error": f"Project {projct} not available for user {request.user}"},
+            status=403,
+        )
+    cache_key = f"movement_track_{projct}_{animal_id}"
+    data = cache.get(cache_key)
+    if data is None:
+        data = animal_track(f"{projct}_db", animal_id)
+        if data:
+            cache.set(cache_key, data, 60 * 60 * 12)
+    if data is None:
+        return JsonResponse(
+            {"error": f"GPS data not available for project {projct}"}, status=404
+        )
+    if not data:
+        return JsonResponse({"error": f"Animal {animal_id} not found"}, status=404)
+    areas = user_study_areas(request.user, f"{projct}_db")
+    if areas is not None and data["animal"]["group_id"] not in areas:
+        return JsonResponse(
+            {"error": f"Animal {animal_id} is not in the study areas of your research group"},
+            status=403,
+        )
+    return JsonResponse(data)
